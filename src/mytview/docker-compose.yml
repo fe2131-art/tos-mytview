@@ -1,0 +1,166 @@
+# ============================================================
+# MytView 0.4.13 for TOS 7 (#1084)
+# - Upstream: https://github.com/mytview/mytview-server
+#   (GPL-3.0, see upstream-LICENSE.txt; gh API agrees,
+#   LICENSE text itself settles it: 35,149 B, sha256
+#   3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986).
+#   Image definition is the upstream repo itself
+#   (Dockerfile + docker-compose.yml + scripts/start.mjs,
+#   v0.4.13 tag; the upstream release workflow
+#   .github/workflows/release.yml builds the multi-arch
+#   image ONCE and pushes the same digest to GHCR
+#   ghcr.io/mytview/mytview and to Docker Hub
+#   fbartolini/mytview -- "a mirror, same digest". The Hub
+#   full_description says the same. This package uses the
+#   Hub mirror because the TOS gate requires Docker Hub;
+#   the GHCR and Hub index digests were measured identical
+#   (sha256:b39ceada...) on 2026-12-25, so this is the
+#   official image, not a third-party mirror -- the same
+#   pattern as SeerrNG #1074, with the digest equality
+#   measured on top).
+# - Image: fbartolini/mytview:0.4.13 on Docker Hub.
+#   Measured via the Hub + registry APIs on 2026-12-25:
+#   amd64 277,128,351 B
+#   sha256:3eca9d9a065b6276c6b93fcf6606967b4d765a0edbd903b3f6ef745eb8e3a3ac,
+#   arm64 258,950,540 B
+#   sha256:667d0cb978baa03acb1e3293180f242a83a41e9eb56f7f2637ad43b2e1f9d6e6;
+#   manifest index sha256:b39ceada278d2f599cf26f3d8c4d5ad660f5cfb6a3d49fabc23ce39efd9a2d1f.
+#   The version tag 0.4.13 is pinned; latest is prohibited.
+#   The latest GitHub release is v0.4.13 (2026-12-23), so
+#   there is no DRIFT. The repo's last push (2026-12-23) is
+#   the release commit itself.
+# - License: GPL-3.0.
+# - Single container, one published port: Web UI / API / HLS
+#   on 8700 inside, 19698 on the NAS (the x-app-meta web
+#   port). Plain HTTP, no TLS. State lives only in /data
+#   (index.db + state.db, both SQLite with WAL -- accounts,
+#   sessions, watch state, invites, shares, libraries,
+#   federation/Plex settings, and the generated
+#   media_url_secret in app_meta) and /transcodes (live HLS
+#   segments, image cache, subtitle cache, keyframe cache).
+#   /media is the read-only library (the app never writes
+#   there -- config.ts: "Read-only; this app never writes
+#   here"). No literal secret is written in this file
+#   (F10): MEDIA_URL_SECRET is generated on first start
+#   into /data/state.db and reused across restarts.
+# - Non-root: the image declares no USER (it starts as root
+#   by default), but the base image node:24.18.1-trixie-slim
+#   creates user node (uid/gid 1000), and the stock
+#   entrypoint is the official node docker-entrypoint.sh
+#   (command dispatch + exec only -- no chown, no key
+#   generation, no first-user setup). The upstream docs
+#   (docs/site/install.mdx) explicitly bless adding a
+#   `user:` line: "If you add a `user:` line to run it as
+#   the apps user (568), give that user write access on the
+#   data and transcode datasets through the dataset ACL
+#   first." THIS PACKAGE STARTS NON-ROOT DIRECTLY:
+#   user "1000:1000" + the stock entrypoint + stock CMD
+#   (node scripts/start.mjs, which only strips empty env
+#   vars and imports the SvelteKit build). No chown, no
+#   setuid, no capability is needed on that path. cap_add
+#   is not declared (TOS forbids it) and no privilege is
+#   requested. The D18 residual risk is the first-start
+#   /data writability check: if the TOS appdata dir is
+#   root-owned, better-sqlite3 fails to open /data/index.db
+#   in the server init and the process exits (no degraded
+#   mode). The package relies on the TOS installer's chown
+#   (Loki #107 precedent). Boot-check Phase C measures
+#   exactly this mode. See research/terramaster-apps-1084.md
+#   section 4.
+# - /dev/dri is NOT passed through: TRANSCODE_HWACCEL stays
+#   0 (the default), so live transcoding uses the CPU
+#   libx264 path. VAAPI would need /dev/dri, which the TOS
+#   package does not declare; the app falls back to CPU
+#   by itself when VAAPI is unavailable.
+# - Auth (S4): login is required by default (hooks.server.ts
+#   gates every request behind login except /login, /signup,
+#   /reset, /link/web, the auth API and share/signed-media
+#   URLs). The FIRST account created becomes the owner; after
+#   that, signup needs a single-use invite (ALLOW_SIGNUP=invite,
+#   the default). There is NO fixed default password.
+#   Passwords are scrypt-hashed into /data/state.db; sessions
+#   are opaque tokens (1-year cookie, idle 90d / absolute
+#   400d). Login attempts are rate-limited (20/IP/min,
+#   10/user/min). A break-glass CLI (node scripts/set-password.mjs)
+#   ships inside the image. The reviewer must create the
+#   first account themselves -- disclosed in all 26 langs
+#   and in Remarks. There is no one-time password printed in
+#   the log, so the rct-manager F10 pattern does not apply.
+# - Library (the gating question): the app is a media server
+#   for video files on the owner's disks. It STARTS and serves
+#   its login/signup/settings pages with no library configured
+#   and an empty /media (the UI shows "Nothing indexed yet --
+#   point MytView at your media."), but every video feature
+#   (feed, playback, transcode, subtitles, shares) needs a
+#   library registered in Server > Libraries plus real video
+#   files under /media. The review lab has no video files, so
+#   it can verify install/start/login/signup only -- disclosed
+#   in all 26 langs and in Remarks. The /media volume is an
+#   appdata subdir (media/), mounted read-only; the owner adds
+#   video files there with the TOS File Manager. See
+#   research/terramaster-apps-1084.md section 3 for the
+#   start-vs-function split and the judgment (same shape as
+#   rct-manager #1079 and TasmoFleet #797).
+# - Telemetry (C8): none by default. No analytics, no licence
+#   check, no automatic update check, no phone-home in the
+#   v0.4.13 source. The ONE fetch the server makes on its own
+#   is cast photos: only when a title is opened, only from
+#   addresses the title's .nfo file names, only over HTTPS to
+#   an allowlisted image host (image.tmdb.org,
+#   artworks.thetvdb.com, thetvdb.com, assets.fanart.tv,
+#   m.media-amazon.com), cached locally under
+#   /transcodes/imgcache/cast, and the owner can turn it off
+#   (Server > Libraries, cast_images setting, default on).
+#   Plex watched sync and federation with another MytView
+#   server only run after the owner connects them (Plex: PMS
+#   address + per-user plex.tv/link; federation: owner
+#   pairing on /admin/federation; both no-op with nothing
+#   configured). The frontend loads no CDN, fonts or external
+#   scripts. Titles/artwork/descriptions come from the local
+#   .nfo/.info.json files next to the videos; nothing is
+#   looked up online.
+# - No /health endpoint exists in the app (verified in the
+#   v0.4.13 source: no /health, /api/health, /healthz or
+#   /ready route). The compose healthcheck therefore probes
+#   GET /login with the image's own node (global fetch):
+#   /login answers 200 while the server runs and the user is
+#   logged out, 303 once logged in (no cookie is sent by the
+#   probe, so 200 is the expected code). /api/status needs a
+#   login (401 unauthenticated) and is not probed.
+# - read_only is NOT set (upstream compose does not set it;
+#   the app writes under /data and /transcodes). No /tmp tmpfs
+#   is declared either.
+# ============================================================
+version: "3.8"
+
+services:
+  __APP_ID__:
+    image: fbartolini/mytview:0.4.13
+    container_name: __APP_ID__
+    restart: unless-stopped
+    user: "1000:1000"
+    environment:
+      - TZ=UTC
+      - ALLOW_SIGNUP=invite
+      - TRANSCODE_HWACCEL=0
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data:/data
+      - /Volume1/DockerAppData/__APP_ID__/transcodes:/transcodes
+      - /Volume1/DockerAppData/__APP_ID__/media:/media:ro
+    ports:
+      - "19698:8700"
+    # Healthcheck: node fetch probing GET /login (200 while
+    # the server runs; no /health endpoint exists in the app).
+    # node is guaranteed present in the image (it runs the
+    # server); /login is unauthenticated and needs no token.
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8700/login').then(r=>process.exit(r.status===200?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+x-app-meta:
+  web:
+    port: 19698
+    protocol: http
